@@ -6,7 +6,7 @@ A courtside pickleball gauntlet runner. Seed players, set the number of courts, 
 
 GitHub Pages hosts the app as a single-device site (each browser keeps its own session):
 
-`https://<your-github-username>.github.io/Gauntlet/`
+**https://pascalfm-git.github.io/Gauntlet/**
 
 For phones on the same Wi‑Fi to share one live session, use the local sync server below.
 

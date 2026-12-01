@@ -1,7 +1,8 @@
-/* Seeded pickleball gauntlet.
-   Round 1 fills courts in seed order.
-   Later rounds reseed by win percentage, then average point differential, then seed.
-   Partners are balanced (1st+4th vs 2nd+3rd) and the previous pairing is avoided when possible.
+/* Seeded pickleball formats: Gauntlet, King of the Hill, Ladder.
+   Round 1 fills courts in seed order for every mode.
+   Gauntlet: later rounds reseed by win %, then point margin, then seed.
+   King of the Hill: winners move up as a pair, losers move down as a pair.
+   Ladder: same court moves, but partners split on arrival.
 */
 (function (root, factory) {
   const api = factory();
@@ -15,6 +16,24 @@
   ];
 
   const PATTERN_LABELS = ["Balanced pairs", "Cross pairs", "Stacked pairs"];
+
+  const MODES = {
+    gauntlet: {
+      id: "gauntlet",
+      label: "Gauntlet",
+      blurb: "Reseed each round by results. Winners face tougher opponents.",
+    },
+    king: {
+      id: "king",
+      label: "King of the Hill",
+      blurb: "Winners move up a court together; losers move down together.",
+    },
+    ladder: {
+      id: "ladder",
+      label: "Ladder",
+      blurb: "Winners move up and losers move down, then partners split.",
+    },
+  };
 
   function nstat(p) {
     const wins = p.wins | 0;
@@ -90,7 +109,40 @@
     return best;
   }
 
-  function planRound(players, courtCount, meta) {
+  function normalizeMode(mode) {
+    if (mode && MODES[mode]) return mode;
+    return "gauntlet";
+  }
+
+  function modeInfo(mode) {
+    return MODES[normalizeMode(mode)];
+  }
+
+  function pickByes(available, spots) {
+    const byeCount = Math.max(0, available.length - spots);
+    const sitOrder = available.slice().sort(function (a, b) {
+      const ag = gamesOf(a);
+      const bg = gamesOf(b);
+      if (ag !== bg) return bg - ag;
+      return compareStandings(b, a);
+    });
+    return sitOrder.slice(0, byeCount);
+  }
+
+  function makeMatch(court, order, teamA, teamB, pattern) {
+    return {
+      court: court,
+      order: order.slice(),
+      pattern: pattern == null ? 0 : pattern,
+      teamA: teamA.slice(),
+      teamB: teamB.slice(),
+      scoreA: null,
+      scoreB: null,
+      winner: null,
+    };
+  }
+
+  function planSeededRound(players, courtCount, meta) {
     const info = meta || {};
     const lastPartner = info.lastPartner || {};
     const partnerHistory = info.partnerHistory || {};
@@ -100,14 +152,7 @@
     });
     const spots = Math.min(courts * 4, Math.floor(available.length / 4) * 4);
     const ranked = available.slice().sort(compareStandings);
-    const byeCount = available.length - spots;
-    const sitOrder = available.slice().sort(function (a, b) {
-      const ag = gamesOf(a);
-      const bg = gamesOf(b);
-      if (ag !== bg) return bg - ag;
-      return compareStandings(b, a);
-    });
-    const byes = sitOrder.slice(0, Math.max(0, byeCount));
+    const byes = pickByes(available, spots);
     const byeSet = {};
     byes.forEach(function (p) {
       byeSet[p.id] = true;
@@ -123,16 +168,7 @@
       });
       const pattern = choosePattern(order, lastPartner, partnerHistory);
       const teams = teamsFromPattern(order, pattern);
-      matches.push({
-        court: c + 1,
-        order: order,
-        pattern: pattern,
-        teamA: teams[0].slice(),
-        teamB: teams[1].slice(),
-        scoreA: null,
-        scoreB: null,
-        winner: null,
-      });
+      matches.push(makeMatch(c + 1, order, teams[0], teams[1], pattern));
     }
     return {
       matches: matches,
@@ -141,24 +177,218 @@
       }),
       spots: spots,
       courtsUsed: matches.length,
+      mode: normalizeMode(info.mode),
     };
   }
 
-function resolvedWinner(match) {
-  if (!match) return null;
-  const a = match.scoreA;
-  const b = match.scoreB;
-  if (Number.isInteger(a) && Number.isInteger(b)) {
-    if (a === b) return null;
-    return a > b ? "A" : "B";
+  function destinationCourt(court, didWin, courtCount) {
+    if (didWin) return Math.max(1, court - 1);
+    return Math.min(courtCount, court + 1);
   }
-  return match.winner === "A" || match.winner === "B" ? match.winner : null;
-}
+
+  function planCourtMoveRound(players, courtCount, meta) {
+    const info = meta || {};
+    const mode = normalizeMode(info.mode);
+    const prev = info.previousRound;
+    const lastPartner = info.lastPartner || {};
+    const partnerHistory = info.partnerHistory || {};
+    const available = players.filter(function (p) {
+      return p.available !== false;
+    });
+    const byId = {};
+    available.forEach(function (p) {
+      byId[p.id] = p;
+    });
+    const courtsWanted = Math.max(0, courtCount | 0);
+    const spots = Math.min(courtsWanted * 4, Math.floor(available.length / 4) * 4);
+    const courts = spots / 4;
+    if (!courts || !prev || !prev.matches || !prev.matches.length) {
+      return planSeededRound(players, courtCount, info);
+    }
+
+    const prevCourts = prev.matches.length;
+    const usedCourts = Math.min(courts, prevCourts);
+    const buckets = [];
+    for (let i = 0; i < usedCourts; i++) {
+      buckets.push({ winners: [], losers: [] });
+    }
+
+    prev.matches.forEach(function (match) {
+      if (match.court > usedCourts) return;
+      const winner = resolvedWinner(match);
+      if (!winner) return;
+      const winTeam = (winner === "A" ? match.teamA : match.teamB).filter(function (id) {
+        return byId[id];
+      });
+      const loseTeam = (winner === "A" ? match.teamB : match.teamA).filter(function (id) {
+        return byId[id];
+      });
+      const winDest = destinationCourt(match.court, true, usedCourts) - 1;
+      const loseDest = destinationCourt(match.court, false, usedCourts) - 1;
+      buckets[winDest].winners.push(winTeam);
+      buckets[loseDest].losers.push(loseTeam);
+    });
+
+    const assigned = {};
+    const matches = [];
+    for (let c = 0; c < usedCourts; c++) {
+      const bucket = buckets[c];
+      const pairs = bucket.winners
+        .concat(bucket.losers)
+        .map(function (pair) {
+          return pair.filter(Boolean).slice(0, 2);
+        })
+        .filter(function (pair) {
+          return pair.length === 2;
+        })
+        .slice(0, 2);
+      if (pairs.length < 2) continue;
+
+      const pairA = pairs[0].slice();
+      const pairB = pairs[1].slice();
+      let order;
+      let teamA;
+      let teamB;
+      let pattern = 0;
+      if (mode === "king") {
+        // Keep arriving/staying pairs intact.
+        teamA = pairA;
+        teamB = pairB;
+        order = teamA.concat(teamB);
+        pattern = 2;
+      } else {
+        // Ladder: winners/up movers listed first, then losers/down movers, then split.
+        order = pairA.concat(pairB);
+        pattern = choosePattern(order, lastPartner, partnerHistory);
+        const teams = teamsFromPattern(order, pattern);
+        teamA = teams[0];
+        teamB = teams[1];
+      }
+      teamA.concat(teamB).forEach(function (id) {
+        assigned[id] = true;
+      });
+      matches.push(makeMatch(c + 1, order, teamA, teamB, pattern));
+    }
+
+    // Fill incomplete draws or newly available players with seeded leftovers.
+    const leftover = available
+      .filter(function (p) {
+        return !assigned[p.id];
+      })
+      .sort(compareStandings);
+    while (matches.length < courts && leftover.length >= 4) {
+      const group = leftover.splice(0, 4);
+      const order = group.map(function (p) {
+        return p.id;
+      });
+      const pattern = choosePattern(order, lastPartner, partnerHistory);
+      const teams = teamsFromPattern(order, pattern);
+      order.forEach(function (id) {
+        assigned[id] = true;
+      });
+      matches.push(makeMatch(matches.length + 1, order, teams[0], teams[1], pattern));
+    }
+
+    // Bench: prefer previous sitters to rotate in next time via pickByes (most games sit).
+    // Also force previous byes who are still leftover to stay preferred for play by sorting.
+    const stillOut = available.filter(function (p) {
+      return !assigned[p.id];
+    });
+    // If we have empty slots on existing matches (shouldn't), skip.
+    // If too many assigned somehow, trim is already by courts.
+
+    // Rotate queue: if more leftover than needed sitters, ensure previous byes get courts when possible.
+    const needSit = stillOut.length;
+    let byes = stillOut.map(function (p) {
+      return p.id;
+    });
+    if (matches.length * 4 + stillOut.length !== available.length) {
+      byes = pickByes(available, matches.length * 4).map(function (p) {
+        return p.id;
+      });
+    }
+
+    // Prefer seating previous byes: if someone sat last round and is still sitting while a bottom loser plays again, swap.
+    const prevByes = prev.byes || [];
+    if (prevByes.length && byes.length) {
+      const byeSet = {};
+      byes.forEach(function (id) {
+        byeSet[id] = true;
+      });
+      prevByes.forEach(function (id) {
+        if (!byId[id] || !byeSet[id]) return;
+        // find a playing player from bottom court losers to swap if that player has more games
+        const bottom = matches[matches.length - 1];
+        if (!bottom) return;
+        const candidates = bottom.teamA.concat(bottom.teamB).filter(function (pid) {
+          return (prev.byes || []).indexOf(pid) === -1;
+        });
+        candidates.sort(function (a, b) {
+          return gamesOf(byId[b]) - gamesOf(byId[a]);
+        });
+        const swapOut = candidates[0];
+        if (!swapOut) return;
+        // Replace swapOut with id in bottom match
+        function replace(list, from, to) {
+          const i = list.indexOf(from);
+          if (i !== -1) list[i] = to;
+        }
+        replace(bottom.teamA, swapOut, id);
+        replace(bottom.teamB, swapOut, id);
+        replace(bottom.order, swapOut, id);
+        assigned[id] = true;
+        delete assigned[swapOut];
+        byes = byes.filter(function (b) {
+          return b !== id;
+        });
+        byes.push(swapOut);
+        byeSet[id] = false;
+        byeSet[swapOut] = true;
+      });
+    }
+
+    return {
+      matches: matches,
+      byes: byes,
+      spots: matches.length * 4,
+      courtsUsed: matches.length,
+      mode: mode,
+    };
+  }
+
+  function planRound(players, courtCount, meta) {
+    const info = meta || {};
+    const mode = normalizeMode(info.mode);
+    if ((mode === "king" || mode === "ladder") && info.previousRound && info.previousRound.matches) {
+      return planCourtMoveRound(players, courtCount, info);
+    }
+    const round = planSeededRound(players, courtCount, info);
+    round.mode = mode;
+    return round;
+  }
+
+  function resolvedWinner(match) {
+    if (!match) return null;
+    const a = match.scoreA;
+    const b = match.scoreB;
+    if (Number.isInteger(a) && Number.isInteger(b)) {
+      if (a === b) return null;
+      return a > b ? "A" : "B";
+    }
+    return match.winner === "A" || match.winner === "B" ? match.winner : null;
+  }
 
   function roundReady(round) {
     return !!(round && round.matches && round.matches.length && round.matches.every(function (m) {
       return resolvedWinner(m);
     }));
+  }
+
+  function finishedCourtCount(round) {
+    if (!round || !round.matches) return 0;
+    return round.matches.filter(function (m) {
+      return resolvedWinner(m);
+    }).length;
   }
 
   function applyRound(players, round) {
@@ -258,21 +488,43 @@ function resolvedWinner(match) {
     return players.slice().sort(compareStandings);
   }
 
+  function legendFor(mode, hasCompleted) {
+    const id = normalizeMode(mode);
+    if (id === "king") {
+      return hasCompleted
+        ? "King of the Hill: winners move up together, losers move down together. Court 1 winners stay."
+        : "King of the Hill: seeded start. After each round, winning pairs climb toward Court 1.";
+    }
+    if (id === "ladder") {
+      return hasCompleted
+        ? "Ladder: winners move up, losers move down, then partners split on each court."
+        : "Ladder: seeded start. After each round, players climb or drop one court and switch partners.";
+    }
+    return hasCompleted
+      ? "Court 1 is the top. A win moves a player up into stronger opposition. A loss moves them down."
+      : "Seeded round. The top four seeds are on Court 1, paired 1st and 4th versus 2nd and 3rd.";
+  }
+
   return {
     PATTERNS: PATTERNS,
     PATTERN_LABELS: PATTERN_LABELS,
+    MODES: MODES,
     gamesOf: gamesOf,
     compareStandings: compareStandings,
     teamsFromPattern: teamsFromPattern,
     choosePattern: choosePattern,
+    normalizeMode: normalizeMode,
+    modeInfo: modeInfo,
     planRound: planRound,
     resolvedWinner: resolvedWinner,
     roundReady: roundReady,
+    finishedCourtCount: finishedCourtCount,
     applyRound: applyRound,
     rememberPartners: rememberPartners,
     movementLabel: movementLabel,
     movementKind: movementKind,
     preview: preview,
     standings: standings,
+    legendFor: legendFor,
   };
 });

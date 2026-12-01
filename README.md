@@ -1,6 +1,6 @@
 # Gauntlet
 
-A courtside pickleball gauntlet runner. Seed players, set the number of courts, mark winners each round, and the next draw moves winners toward tougher opponents.
+A courtside pickleball runner with **Gauntlet**, **King of the Hill**, and **Ladder** modes. Seed players, set courts, mark winners each round, and optionally start a finish clock when the first court is done.
 
 ## Try it online
 

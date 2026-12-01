@@ -6,9 +6,11 @@
   const EXPORT_VERSION = 1;
   const DEMO = ["Alex", "Blake", "Casey", "Drew", "Eden", "Finley", "Gray", "Harper"];
   const SAVE_KEYS = [
-    "phase", "title", "courtCount", "players", "nextId", "roundNumber",
+    "phase", "title", "courtCount", "mode", "finishTimerEnabled", "finishTimerMinutes",
+    "roundTimerEndsAt", "players", "nextId", "roundNumber",
     "current", "completed", "lastPartner", "partnerHistory", "lastCourt", "history",
   ];
+  const TIMER_CHOICES = [3, 5, 8, 10, 12, 15];
 
   const state = defaultState();
   let dragId = null;
@@ -21,6 +23,7 @@
   let applyingRemote = false;
   let eventSource = null;
   let pollAbort = null;
+  let timerTick = null;
 
   const clientId = (function () {
     try {
@@ -43,6 +46,10 @@
       phase: "setup",
       title: "Open play",
       courtCount: 2,
+      mode: "gauntlet",
+      finishTimerEnabled: true,
+      finishTimerMinutes: 5,
+      roundTimerEndsAt: null,
       players: [],
       nextId: 1,
       roundNumber: 1,
@@ -58,6 +65,7 @@
       refocus: null,
       scrollToId: null,
       error: "",
+      now: Date.now(),
     };
   }
 
@@ -128,6 +136,13 @@
         })
       : [];
     next.courtCount = Math.min(20, Math.max(1, next.courtCount | 0 || 2));
+    next.mode = G.normalizeMode(next.mode);
+    next.finishTimerEnabled = next.finishTimerEnabled !== false;
+    next.finishTimerMinutes = TIMER_CHOICES.indexOf(next.finishTimerMinutes | 0) >= 0
+      ? (next.finishTimerMinutes | 0)
+      : 5;
+    next.roundTimerEndsAt = next.roundTimerEndsAt == null ? null : Number(next.roundTimerEndsAt);
+    if (next.roundTimerEndsAt != null && !Number.isFinite(next.roundTimerEndsAt)) next.roundTimerEndsAt = null;
     next.title = next.title || "Open play";
     next.nextId = next.nextId | 0 || 1;
     next.partnerHistory = next.partnerHistory || {};
@@ -138,9 +153,81 @@
     next.roundNumber = next.roundNumber | 0 || 1;
     if (next.phase !== "live" && next.phase !== "setup") next.phase = "setup";
     if (next.phase === "live" && (!next.current || !Array.isArray(next.current.matches))) {
-      next.current = G.planRound(next.players, next.courtCount, next);
+      next.current = G.planRound(next.players, next.courtCount, roundMeta(next));
     }
     return next;
+  }
+
+  function roundMeta(source) {
+    const src = source || state;
+    const completed = src.completed || [];
+    const previousRound = completed.length ? completed[completed.length - 1] : null;
+    return {
+      mode: G.normalizeMode(src.mode),
+      lastPartner: src.lastPartner || {},
+      partnerHistory: src.partnerHistory || {},
+      lastCourt: src.lastCourt || {},
+      previousRound: previousRound,
+    };
+  }
+
+  function clearRoundTimer() {
+    state.roundTimerEndsAt = null;
+  }
+
+  function maybeStartFinishTimer() {
+    if (!state.finishTimerEnabled || state.phase !== "live" || !state.current) return;
+    if (state.roundTimerEndsAt) return;
+    const finished = G.finishedCourtCount(state.current);
+    const total = state.current.matches.length;
+    if (finished < 1 || finished >= total) return;
+    state.roundTimerEndsAt = Date.now() + state.finishTimerMinutes * 60 * 1000;
+  }
+
+  function timerRemainingMs() {
+    if (!state.roundTimerEndsAt) return null;
+    return state.roundTimerEndsAt - (state.now || Date.now());
+  }
+
+  function formatTimer(ms) {
+    const total = Math.max(0, Math.ceil(ms / 1000));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return m + ":" + String(s).padStart(2, "0");
+  }
+
+  function ensureTimerTick() {
+    const need = state.phase === "live" && state.roundTimerEndsAt;
+    if (need && !timerTick) {
+      timerTick = setInterval(function () {
+        state.now = Date.now();
+        if (state.roundTimerEndsAt && state.now >= state.roundTimerEndsAt) {
+          // Keep rendering the expired state; do not auto-clear until next round.
+        }
+        if (state.phase === "live") render();
+      }, 1000);
+    }
+    if (!need && timerTick) {
+      clearInterval(timerTick);
+      timerTick = null;
+    }
+  }
+
+  function timerBanner() {
+    if (!state.finishTimerEnabled) return "";
+    const left = timerRemainingMs();
+    if (left == null) {
+      return '<p class="timer-hint">Finish timer: first court done starts a ' + state.finishTimerMinutes + "-minute clock for the rest.</p>";
+    }
+    if (left <= 0) {
+      return '<div class="timer-banner expired" role="status"><strong>Time</strong><span>0:00</span><em>Remaining courts should finish now.</em></div>';
+    }
+    return (
+      '<div class="timer-banner' + (left <= 30000 ? " urgent" : "") + '" role="status">' +
+        "<strong>Finish clock</strong><span>" + formatTimer(left) + "</span>" +
+        "<em>Started when the first court finished.</em>" +
+      "</div>"
+    );
   }
 
   function applySession(data, opts) {
@@ -435,10 +522,12 @@
     const scrollToId = state.scrollToId;
     state.refocus = null;
     state.scrollToId = null;
+    state.now = Date.now();
     document.body.classList.toggle("has-dock", state.phase === "live");
     document.body.classList.toggle("sheet-open", state.sheet === "open");
     document.title = (state.title || "Gauntlet") + (state.phase === "live" ? " · Round " + state.roundNumber : "");
     app.innerHTML = state.phase === "live" ? liveView() : setupView();
+    ensureTimerTick();
     const key = refocus || previousKey;
     if (key && window.CSS && CSS.escape) {
       const next = app.querySelector('[data-focus="' + CSS.escape(key) + '"]');
@@ -495,6 +584,8 @@
             '<div><h2>Courts</h2><p class="hint">Court 1 is the top court.</p></div>' +
             stepper(state.courtCount, "courts") +
           "</div>" +
+          modePicker() +
+          timerSettings() +
           '<div class="section-head"><h2>Seeds</h2><span class="count-note">' + state.players.length + " players</span></div>" +
           '<p class="preview">' + esc(previewSentence()) + "</p>" +
           '<ol class="seed-list">' + state.players.map(seedRow).join("") + "</ol>" +
@@ -508,11 +599,11 @@
           "</details>" +
           '<details class="details"><summary>How players move</summary>' +
             "<ol class=\"rules\">" +
-              "<li>Round 1 fills courts in seed order. Court 1 gets seeds 1–4.</li>" +
-              "<li>Partners start balanced: 1st and 4th versus 2nd and 3rd.</li>" +
-              "<li>Tap the team that won. Add the score if you want the margin to count.</li>" +
-              "<li>The next round is reseeded by win percentage, then average point margin, then original seed.</li>" +
-              "<li>Wins move players toward Court 1 and tougher opponents. Losses move them down.</li>" +
+              "<li>Round 1 fills courts in seed order for every mode. Court 1 gets seeds 1–4.</li>" +
+              "<li><strong>Gauntlet</strong> reseeds each round by win percentage so winners face tougher opponents.</li>" +
+              "<li><strong>King of the Hill</strong> moves winning pairs up one court and losing pairs down one court.</li>" +
+              "<li><strong>Ladder</strong> uses the same court climb/drop, then splits partners on arrival.</li>" +
+              "<li>Optional finish clock: when the first court is done, remaining courts get a timed limit.</li>" +
               "<li>Extra players sit, and the bench rotates so everyone plays a similar number of games.</li>" +
             "</ol>" +
           "</details>" +
@@ -556,6 +647,38 @@
         '<button type="button" data-action="' + action + '-dec" aria-label="Fewer courts"' + (value <= 1 ? " disabled" : "") + ">−</button>" +
         "<strong>" + value + "</strong>" +
         '<button type="button" data-action="' + action + '-inc" aria-label="More courts"' + (value >= 20 ? " disabled" : "") + ">+</button>" +
+      "</div>"
+    );
+  }
+
+  function modePicker() {
+    const modes = ["gauntlet", "king", "ladder"];
+    const cards = modes.map(function (id) {
+      const info = G.modeInfo(id);
+      const selected = G.normalizeMode(state.mode) === id;
+      return (
+        '<button type="button" class="mode-card' + (selected ? " selected" : "") + '" data-action="set-mode" data-mode="' + id + '" aria-pressed="' + selected + '">' +
+          "<strong>" + esc(info.label) + "</strong>" +
+          "<span>" + esc(info.blurb) + "</span>" +
+        "</button>"
+      );
+    }).join("");
+    return '<div class="mode-block"><h2>Game mode</h2><div class="mode-grid">' + cards + "</div></div>";
+  }
+
+  function timerSettings() {
+    const opts = TIMER_CHOICES.map(function (mins) {
+      return '<option value="' + mins + '"' + (state.finishTimerMinutes === mins ? " selected" : "") + ">" + mins + " min</option>";
+    }).join("");
+    return (
+      '<div class="timer-settings">' +
+        '<label class="check-row">' +
+          '<input type="checkbox" data-field="finish-timer"' + (state.finishTimerEnabled ? " checked" : "") + ">" +
+          "<span>Start a finish clock when the first court is done</span>" +
+        "</label>" +
+        (state.finishTimerEnabled
+          ? '<label class="timer-length">Clock length <select data-field="timer-minutes">' + opts + "</select></label>"
+          : "") +
       "</div>"
     );
   }
@@ -666,14 +789,13 @@
     } else {
       courts = '<div class="court-grid">' + round.matches.map(function (m) { return courtCard(m, total); }).join("") + "</div>";
     }
-    const legend = state.completed.length
-      ? "Court 1 is the top. A win moves a player up into stronger opposition. A loss moves them down."
-      : "Seeded round. The top four seeds are on Court 1, paired 1st and 4th versus 2nd and 3rd.";
+    const modeLabel = G.modeInfo(state.mode).label;
+    const legend = G.legendFor(state.mode, state.completed.length > 0);
     return (
       '<main class="wrap">' +
         '<header class="top">' +
           '<div class="brand"><span class="ball" aria-hidden="true"></span><div>' +
-            '<p class="eyebrow">' + esc(state.title || "Gauntlet") + "</p>" +
+            '<p class="eyebrow">' + esc(state.title || "Gauntlet") + " · " + esc(modeLabel) + "</p>" +
             "<h1>Round " + state.roundNumber + "</h1>" +
           "</div></div>" +
           '<div class="top-actions">' +
@@ -686,7 +808,8 @@
           ? '<button type="button" class="leader-bar" data-action="open-sheet" data-tab="standings"><span>Leading</span><strong>' + esc(leader.name) + "</strong><span>" + leader.wins + "–" + leader.losses + " · " + formatPct(leader) + "</span></button>"
           : "") +
         (state.error ? '<p class="error">' + esc(state.error) + "</p>" : "") +
-        '<p class="legend">' + legend + "</p>" +
+        timerBanner() +
+        '<p class="legend">' + esc(legend) + "</p>" +
         '<p class="status">' + esc(statusText()) + "</p>" +
         courts +
         benchBlock(round, unavailable) +
@@ -812,6 +935,8 @@
       "<label class=\"kicker\" for=\"live-title\">Session</label>" +
       '<input class="title-input" id="live-title" data-field="title" data-focus="live-title" value="' + esc(state.title) + '" maxlength="60">' +
       '<div class="controls"><div><h2>Courts</h2><p class="hint">' + (roundClean() ? "Updates this round, since no scores are in yet." : "Applies when you build the next round.") + "</p></div>" + stepper(state.courtCount, "courts") + "</div>" +
+      '<p class="hint">Mode: <strong>' + esc(G.modeInfo(state.mode).label) + "</strong>. Change mode before starting a new session.</p>" +
+      timerSettings() +
       '<div class="inline-head"><h2>Players</h2></div>' +
       '<ul class="roster">' + rows + "</ul>" +
       '<div class="add-row"><input id="live-add" class="js-add" data-focus="live-add" placeholder="Late player" maxlength="40" autocomplete="off"><button type="button" class="ghost" data-action="add-one">Add</button></div>' +
@@ -874,14 +999,16 @@
     state.history = [];
     state.sheet = null;
     state.error = "";
-    state.current = G.planRound(state.players, state.courtCount, state);
+    clearRoundTimer();
+    state.current = G.planRound(state.players, state.courtCount, roundMeta());
     persist();
     render({ toTop: true });
   }
 
   function rebuild(doRender) {
     if (state.phase !== "live" || !roundClean()) return;
-    state.current = G.planRound(state.players, state.courtCount, state);
+    state.current = G.planRound(state.players, state.courtCount, roundMeta());
+    clearRoundTimer();
     state.error = "";
     persist();
     if (doRender !== false) render();
@@ -916,6 +1043,10 @@
         partnerHistory: state.partnerHistory,
         lastCourt: state.lastCourt,
         courtCount: state.courtCount,
+        mode: state.mode,
+        finishTimerEnabled: state.finishTimerEnabled,
+        finishTimerMinutes: state.finishTimerMinutes,
+        roundTimerEndsAt: state.roundTimerEndsAt,
       }));
       if (state.history.length > 20) state.history.shift();
       const applied = G.applyRound(state.players, state.current);
@@ -925,7 +1056,8 @@
       state.lastPartner = applied.lastPartner;
       state.lastCourt = Object.assign({}, state.lastCourt, applied.lastCourt);
       state.roundNumber += 1;
-      state.current = G.planRound(state.players, state.courtCount, state);
+      clearRoundTimer();
+      state.current = G.planRound(state.players, state.courtCount, roundMeta());
       state.error = "";
       persist();
       render({ toTop: true });
@@ -946,6 +1078,10 @@
     state.partnerHistory = snap.partnerHistory;
     state.lastCourt = snap.lastCourt;
     state.courtCount = snap.courtCount;
+    if (snap.mode) state.mode = G.normalizeMode(snap.mode);
+    if (snap.finishTimerEnabled != null) state.finishTimerEnabled = snap.finishTimerEnabled !== false;
+    if (snap.finishTimerMinutes) state.finishTimerMinutes = snap.finishTimerMinutes;
+    state.roundTimerEndsAt = snap.roundTimerEndsAt == null ? null : snap.roundTimerEndsAt;
     state.error = "";
     persist();
     render({ toTop: true });
@@ -964,6 +1100,12 @@
     }
   }
 
+  function afterMatchEdit() {
+    maybeStartFinishTimer();
+    persist();
+    render();
+  }
+
   function award(court, side) {
     const match = matchByCourt(court);
     if (!match) return;
@@ -975,8 +1117,7 @@
       if (!Number.isInteger(match[winKey]) || match[winKey] <= match[loseKey]) match[winKey] = match[loseKey] + 1;
     }
     syncWinner(match);
-    persist();
-    render();
+    afterMatchEdit();
   }
 
   function setScore(court, side, raw) {
@@ -986,8 +1127,7 @@
     const digits = String(raw).replace(/\D/g, "").slice(0, 2);
     match[key] = digits === "" ? null : Number(digits);
     syncWinner(match);
-    persist();
-    render();
+    afterMatchEdit();
   }
 
   function bump(court, side, delta) {
@@ -999,8 +1139,7 @@
     if (next == null || next < 0) match[key] = null;
     else match[key] = Math.min(99, next);
     syncWinner(match);
-    persist();
-    render();
+    afterMatchEdit();
   }
 
   function switchPartners(court) {
@@ -1020,6 +1159,7 @@
     match.winner = null;
     match.scoreA = null;
     match.scoreB = null;
+    if (state.current && G.finishedCourtCount(state.current) === 0) clearRoundTimer();
     persist();
     render();
   }
@@ -1208,6 +1348,13 @@
     else if (action === "start") start();
     else if (action === "courts-inc") setCourts(state.courtCount + 1);
     else if (action === "courts-dec") setCourts(state.courtCount - 1);
+    else if (action === "set-mode") {
+      if (state.phase === "live" && state.completed.length) return;
+      state.mode = G.normalizeMode(button.dataset.mode);
+      if (state.phase === "live" && roundClean()) rebuild(false);
+      persist();
+      render();
+    }
     else if (action === "nudge") nudge(button.dataset.id, Number(button.dataset.dir));
     else if (action === "remove") removePlayer(button.dataset.id);
     else if (action === "open-sheet") {
@@ -1263,7 +1410,12 @@
   }
 
   function onChange(event) {
-    const input = event.target.closest("[data-import-file]");
+    const el = event.target;
+    if (el.dataset && (el.dataset.field === "finish-timer" || el.dataset.field === "timer-minutes")) {
+      onInput(event);
+      return;
+    }
+    const input = el.closest && el.closest("[data-import-file]");
     if (!input || !input.files || !input.files[0]) return;
     importSessionFile(input.files[0]);
     input.value = "";
@@ -1275,6 +1427,22 @@
       state.title = el.value;
       persist();
       document.title = (state.title || "Gauntlet") + (state.phase === "live" ? " · Round " + state.roundNumber : "");
+      return;
+    }
+    if (el.dataset.field === "finish-timer") {
+      state.finishTimerEnabled = !!el.checked;
+      if (!state.finishTimerEnabled) clearRoundTimer();
+      persist();
+      render();
+      return;
+    }
+    if (el.dataset.field === "timer-minutes") {
+      const mins = Number(el.value);
+      if (TIMER_CHOICES.indexOf(mins) >= 0) {
+        state.finishTimerMinutes = mins;
+        persist();
+        render();
+      }
       return;
     }
     if (el.dataset.field === "player-name") {

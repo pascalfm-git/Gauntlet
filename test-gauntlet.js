@@ -140,6 +140,48 @@ assert.deepStrictEqual(G.preview(10, 3), { spots: 8, courtsUsed: 2, byes: 2, con
 assert.strictEqual(G.movementLabel(0, 2), "In from the bench");
 assert.strictEqual(G.movementLabel(3, 0), "Out from Court 3");
 
+const kingPlayers = ["A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4"].map(function (name, i) {
+  return P(name, i + 1);
+});
+const king1 = G.planRound(kingPlayers, 2, { mode: "king" });
+assert.strictEqual(king1.mode, "king");
+const kingApplied = finish(kingPlayers, king1, [
+  [11, 5],
+  [11, 3],
+]);
+const king2 = G.planRound(kingApplied.players, 2, {
+  mode: "king",
+  previousRound: king1,
+  lastPartner: kingApplied.lastPartner,
+  lastCourt: kingApplied.lastCourt,
+});
+assert.deepStrictEqual(king2.matches[0].teamA, ["A1", "A4"]);
+assert.deepStrictEqual(king2.matches[0].teamB, ["B1", "B4"]);
+assert.deepStrictEqual(king2.matches[1].teamA, ["A2", "A3"]);
+assert.deepStrictEqual(king2.matches[1].teamB, ["B2", "B3"]);
+assert.strictEqual(king2.matches[0].pattern, 2);
+
+const ladderPlayers = ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"].map(function (name, i) {
+  return P(name, i + 1);
+});
+const ladder1 = G.planRound(ladderPlayers, 2, { mode: "ladder" });
+const ladderApplied = finish(ladderPlayers, ladder1, [
+  [11, 8],
+  [11, 6],
+]);
+const ladder2 = G.planRound(ladderApplied.players, 2, {
+  mode: "ladder",
+  previousRound: ladder1,
+  lastPartner: ladderApplied.lastPartner,
+  partnerHistory: G.rememberPartners({}, ladderApplied.lastPartner),
+  lastCourt: ladderApplied.lastCourt,
+});
+assert.strictEqual(ladder2.matches[0].order.length, 4);
+assert.notDeepStrictEqual(ladder2.matches[0].teamA, ["L1", "L4"]);
+assert.ok(ladder2.matches[0].teamA.indexOf("L1") !== -1 || ladder2.matches[0].teamB.indexOf("L1") !== -1);
+assert.strictEqual(G.normalizeMode("nope"), "gauntlet");
+assert.strictEqual(G.finishedCourtCount(king1), 2);
+
 function idsPass(p) {
   return p.id;
 }

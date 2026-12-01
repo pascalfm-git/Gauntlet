@@ -344,6 +344,19 @@ textarea {
 
 .details summary { cursor: pointer; font-weight: 700; }
 
+.transfer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.transfer .ghost { margin-top: 0; }
+
+.transfer textarea { margin-top: 6px; }
+
+.transfer > .ghost { margin-top: 8px; }
+
 .rules { margin: 8px 0 0; padding-left: 18px; }
 
 .rules li { margin: 6px 0; }

@@ -2,6 +2,8 @@
   const G = window.Gauntlet;
   const KEY = "gauntlet-session-v1";
   const CLIENT_KEY = "gauntlet-client-id";
+  const EXPORT_FORMAT = "gauntlet-session";
+  const EXPORT_VERSION = 1;
   const DEMO = ["Alex", "Blake", "Casey", "Drew", "Eden", "Finley", "Gray", "Harper"];
   const SAVE_KEYS = [
     "phase", "title", "courtCount", "players", "nextId", "roundNumber",
@@ -514,6 +516,8 @@
               "<li>Extra players sit, and the bench rotates so everyone plays a similar number of games.</li>" +
             "</ol>" +
           "</details>" +
+          transferPanel() +
+          (state.error ? '<p class="error">' + esc(state.error) + "</p>" : "") +
           '<div class="actions">' +
             (state.players.length < 4
               ? '<button type="button" class="ghost" data-action="demo">Load 8 demo players</button>'
@@ -813,6 +817,8 @@
       '<div class="add-row"><input id="live-add" class="js-add" data-focus="live-add" placeholder="Late player" maxlength="40" autocomplete="off"><button type="button" class="ghost" data-action="add-one">Add</button></div>' +
       '<p class="hint">Out players leave on the next round. If this round has no results yet, the courts update now. Original seed stays the tiebreaker.</p>' +
       '<p class="hint">Wins move players toward Court 1. Losses move them down. The same partnership is avoided next round when another close pairing exists.</p>' +
+      transferPanel() +
+      (state.error ? '<p class="error">' + esc(state.error) + "</p>" : "") +
       (canEditSeeds ? '<button type="button" class="ghost" data-action="back-to-seeds">Back to seeding</button>' : "") +
       (state.confirm === "reset"
         ? '<div class="confirm-row"><p>Clear this session and all scores?</p><button type="button" class="danger" data-action="reset-yes">Yes, start over</button><button type="button" class="ghost" data-action="confirm-cancel">Cancel</button></div>'
@@ -1065,6 +1071,123 @@
     render({ toTop: true });
   }
 
+  function slugTitle() {
+    const base = String(state.title || "gauntlet")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40);
+    return base || "gauntlet";
+  }
+
+  function exportFilename() {
+    const stamp = new Date().toISOString().slice(0, 10);
+    return "gauntlet-" + slugTitle() + "-" + stamp + ".json";
+  }
+
+  function buildExport() {
+    return {
+      format: EXPORT_FORMAT,
+      version: EXPORT_VERSION,
+      exportedAt: new Date().toISOString(),
+      session: snapshot(),
+    };
+  }
+
+  function parseImport(raw) {
+    const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!data || typeof data !== "object") throw new Error("That file is not a Gauntlet session.");
+    let session = data.session;
+    if (!session && Array.isArray(data.players)) session = data;
+    if (!session || typeof session !== "object") throw new Error("That file is missing session data.");
+    if (data.format && data.format !== EXPORT_FORMAT) {
+      throw new Error("That file is not a Gauntlet session export.");
+    }
+    const normalized = normalizeSession(session);
+    if (!normalized || !Array.isArray(normalized.players)) {
+      throw new Error("That file could not be read as a session.");
+    }
+    return normalized;
+  }
+
+  function exportSession() {
+    const payload = buildExport();
+    const text = JSON.stringify(payload, null, 2);
+    const blob = new Blob([text], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = exportFilename();
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    announce("Session exported as " + exportFilename());
+  }
+
+  function hasSessionData() {
+    return state.players.length > 0 || state.phase === "live" || (state.completed && state.completed.length > 0);
+  }
+
+  function applyImportedSession(session) {
+    applyingRemote = true;
+    applySession(session, { resetUi: true });
+    state.error = "";
+    state.confirm = null;
+    applyingRemote = false;
+    persist({ immediate: true });
+    render({ toTop: true });
+    announce("Session imported" + (state.title ? ": " + state.title : ""));
+  }
+
+  function importSessionText(text) {
+    let session;
+    try {
+      if (!String(text || "").trim()) throw new Error("Paste an export, or choose a .json file.");
+      session = parseImport(text);
+    } catch (err) {
+      const msg = err && err.message ? err.message : "Could not import that file.";
+      state.error = /JSON|Unexpected|token/i.test(msg) ? "That does not look like valid Gauntlet export JSON." : msg;
+      render();
+      return false;
+    }
+    if (hasSessionData() && !window.confirm("Replace the current session with this import? Players, scores, and rounds will be overwritten.")) {
+      return false;
+    }
+    applyImportedSession(session);
+    return true;
+  }
+
+  function importSessionFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function () {
+      importSessionText(String(reader.result || ""));
+    };
+    reader.onerror = function () {
+      state.error = "Could not read that file.";
+      render();
+    };
+    reader.readAsText(file);
+  }
+
+  function transferPanel() {
+    return (
+      '<details class="details transfer">' +
+        "<summary>Export / import session</summary>" +
+        '<p class="hint">Download a file with players, scores, and match history. Send it to someone else; they can import it to continue the same session.</p>' +
+        '<div class="transfer-actions">' +
+          '<button type="button" class="ghost" data-action="export-session"' + (hasSessionData() ? "" : " disabled") + ">Export session</button>" +
+          '<button type="button" class="ghost" data-action="import-pick">Import file</button>' +
+          '<input class="sr-only" type="file" accept="application/json,.json" data-import-file="1" tabindex="-1" aria-hidden="true">' +
+        "</div>" +
+        '<label class="kicker" for="import-paste">Or paste export JSON</label>' +
+        '<textarea id="import-paste" data-focus="import-paste" placeholder=\'{"format":"gauntlet-session",...}\'></textarea>' +
+        '<button type="button" class="ghost" data-action="import-paste">Import pasted JSON</button>' +
+      "</details>"
+    );
+  }
+
   function onClick(event) {
     const button = event.target.closest("[data-action]");
     if (!button || button.disabled) return;
@@ -1128,6 +1251,22 @@
       render();
     }
     else if (action === "reset-yes") resetSession();
+    else if (action === "export-session") exportSession();
+    else if (action === "import-pick") {
+      const input = button.parentElement && button.parentElement.querySelector("[data-import-file]");
+      if (input) input.click();
+    }
+    else if (action === "import-paste") {
+      const box = document.getElementById("import-paste");
+      importSessionText((box && box.value) || "");
+    }
+  }
+
+  function onChange(event) {
+    const input = event.target.closest("[data-import-file]");
+    if (!input || !input.files || !input.files[0]) return;
+    importSessionFile(input.files[0]);
+    input.value = "";
   }
 
   function onInput(event) {
@@ -1195,6 +1334,7 @@
   }
 
   app.addEventListener("click", onClick);
+  app.addEventListener("change", onChange);
   app.addEventListener("input", onInput);
   app.addEventListener("keydown", onKeydown);
   app.addEventListener("dragstart", onDragStart);

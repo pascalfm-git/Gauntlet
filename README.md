@@ -10,6 +10,8 @@ GitHub Pages hosts the app as a single-device site (each browser keeps its own s
 
 For phones on the same Wi‑Fi to share one live session, use the local sync server below.
 
+You can also **Export / import session** from the setup screen or Players panel to download a JSON file (players, scores, and match history) and load it on another device.
+
 ## Share live on your Wi‑Fi
 
 1. On the host PC, double-click **`start.bat`** (approve Administrator once so Windows Firewall allows port 8765).

@@ -6,8 +6,8 @@
   const EXPORT_VERSION = 1;
   const DEMO = ["Alex", "Blake", "Casey", "Drew", "Eden", "Finley", "Gray", "Harper"];
   const SAVE_KEYS = [
-    "phase", "title", "courtCount", "mode", "finishTimerEnabled", "finishTimerMinutes",
-    "roundTimerEndsAt", "players", "nextId", "roundNumber",
+    "phase", "title", "courtCount", "mode", "finishTimerEnabled", "finishTimerAutoStart",
+    "finishTimerMinutes", "roundTimerEndsAt", "players", "nextId", "roundNumber",
     "current", "completed", "lastPartner", "partnerHistory", "lastCourt", "history",
   ];
   const TIMER_CHOICES = [3, 5, 8, 10, 12, 15];
@@ -47,7 +47,8 @@
       title: "Open play",
       courtCount: 2,
       mode: "gauntlet",
-      finishTimerEnabled: true,
+      finishTimerEnabled: false,
+      finishTimerAutoStart: true,
       finishTimerMinutes: 5,
       roundTimerEndsAt: null,
       players: [],
@@ -137,7 +138,8 @@
       : [];
     next.courtCount = Math.min(20, Math.max(1, next.courtCount | 0 || 2));
     next.mode = G.normalizeMode(next.mode);
-    next.finishTimerEnabled = next.finishTimerEnabled !== false;
+    next.finishTimerEnabled = next.finishTimerEnabled === true;
+    next.finishTimerAutoStart = next.finishTimerAutoStart !== false;
     next.finishTimerMinutes = TIMER_CHOICES.indexOf(next.finishTimerMinutes | 0) >= 0
       ? (next.finishTimerMinutes | 0)
       : 5;
@@ -175,12 +177,29 @@
     state.roundTimerEndsAt = null;
   }
 
+  function canArmFinishTimer() {
+    return !!(
+      state.finishTimerEnabled &&
+      state.phase === "live" &&
+      state.current &&
+      state.current.matches &&
+      state.current.matches.length > 1 &&
+      G.finishedCourtCount(state.current) < state.current.matches.length
+    );
+  }
+
+  function startFinishTimer() {
+    if (!canArmFinishTimer() || state.roundTimerEndsAt) return;
+    state.roundTimerEndsAt = Date.now() + state.finishTimerMinutes * 60 * 1000;
+    persist();
+    render();
+  }
+
   function maybeStartFinishTimer() {
-    if (!state.finishTimerEnabled || state.phase !== "live" || !state.current) return;
-    if (state.roundTimerEndsAt) return;
+    if (!state.finishTimerEnabled || !state.finishTimerAutoStart) return;
+    if (!canArmFinishTimer() || state.roundTimerEndsAt) return;
     const finished = G.finishedCourtCount(state.current);
-    const total = state.current.matches.length;
-    if (finished < 1 || finished >= total) return;
+    if (finished < 1) return;
     state.roundTimerEndsAt = Date.now() + state.finishTimerMinutes * 60 * 1000;
   }
 
@@ -197,14 +216,11 @@
   }
 
   function ensureTimerTick() {
-    const need = state.phase === "live" && state.roundTimerEndsAt;
+    const need = state.phase === "live" && state.finishTimerEnabled && state.roundTimerEndsAt;
     if (need && !timerTick) {
       timerTick = setInterval(function () {
         state.now = Date.now();
-        if (state.roundTimerEndsAt && state.now >= state.roundTimerEndsAt) {
-          // Keep rendering the expired state; do not auto-clear until next round.
-        }
-        if (state.phase === "live") render();
+        if (state.phase === "live" && state.finishTimerEnabled) render();
       }, 1000);
     }
     if (!need && timerTick) {
@@ -214,18 +230,34 @@
   }
 
   function timerBanner() {
-    if (!state.finishTimerEnabled) return "";
+    if (!state.finishTimerEnabled || state.phase !== "live") return "";
     const left = timerRemainingMs();
     if (left == null) {
-      return '<p class="timer-hint">Finish timer: first court done starts a ' + state.finishTimerMinutes + "-minute clock for the rest.</p>";
+      if (!canArmFinishTimer()) return "";
+      const autoNote = state.finishTimerAutoStart
+        ? "Auto-starts when the first court finishes, or start it now."
+        : "Waiting for Start — will not begin on its own.";
+      return (
+        '<div class="timer-arm" role="status">' +
+          "<div><strong>Finish clock</strong><span>" + state.finishTimerMinutes + " min · " + esc(autoNote) + "</span></div>" +
+          '<button type="button" class="ghost" data-action="start-finish-timer">Start</button>' +
+        "</div>"
+      );
     }
     if (left <= 0) {
-      return '<div class="timer-banner expired" role="status"><strong>Time</strong><span>0:00</span><em>Remaining courts should finish now.</em></div>';
+      return (
+        '<div class="timer-banner expired" role="status">' +
+          "<strong>Time</strong><span>0:00</span>" +
+          "<em>Remaining courts should finish now.</em>" +
+          '<button type="button" class="text-btn" data-action="clear-finish-timer">Dismiss</button>' +
+        "</div>"
+      );
     }
     return (
       '<div class="timer-banner' + (left <= 30000 ? " urgent" : "") + '" role="status">' +
         "<strong>Finish clock</strong><span>" + formatTimer(left) + "</span>" +
-        "<em>Started when the first court finished.</em>" +
+        "<em>" + state.finishTimerMinutes + "-minute limit for remaining courts.</em>" +
+        '<button type="button" class="text-btn" data-action="clear-finish-timer">Cancel</button>' +
       "</div>"
     );
   }
@@ -603,7 +635,7 @@
               "<li><strong>Gauntlet</strong> reseeds each round by win percentage so winners face tougher opponents.</li>" +
               "<li><strong>King of the Hill</strong> moves winning pairs up one court and losing pairs down one court.</li>" +
               "<li><strong>Ladder</strong> uses the same court climb/drop, then splits partners on arrival.</li>" +
-              "<li>Optional finish clock: when the first court is done, remaining courts get a timed limit.</li>" +
+              "<li>Optional finish clock (off by default): auto-start on first finished court, or tap Start manually.</li>" +
               "<li>Extra players sit, and the bench rotates so everyone plays a similar number of games.</li>" +
             "</ol>" +
           "</details>" +
@@ -674,11 +706,20 @@
       '<div class="timer-settings">' +
         '<label class="check-row">' +
           '<input type="checkbox" data-field="finish-timer"' + (state.finishTimerEnabled ? " checked" : "") + ">" +
-          "<span>Start a finish clock when the first court is done</span>" +
+          "<span>Use a finish clock</span>" +
         "</label>" +
         (state.finishTimerEnabled
-          ? '<label class="timer-length">Clock length <select data-field="timer-minutes">' + opts + "</select></label>"
-          : "") +
+          ? '<div class="timer-options">' +
+              '<label class="timer-length">Clock length <select data-field="timer-minutes">' + opts + "</select></label>" +
+              '<label class="check-row">' +
+                '<input type="checkbox" data-field="finish-timer-auto"' + (state.finishTimerAutoStart ? " checked" : "") + ">" +
+                "<span>Start automatically when the first court finishes</span>" +
+              "</label>" +
+              (state.finishTimerAutoStart
+                ? ""
+                : '<p class="hint">If unchecked, someone taps <strong>Start</strong> on the clock during the round.</p>') +
+            "</div>"
+          : '<p class="hint">Off by default — turn on only when you want a timed wrap-up for remaining courts.</p>') +
       "</div>"
     );
   }
@@ -1045,6 +1086,7 @@
         courtCount: state.courtCount,
         mode: state.mode,
         finishTimerEnabled: state.finishTimerEnabled,
+        finishTimerAutoStart: state.finishTimerAutoStart,
         finishTimerMinutes: state.finishTimerMinutes,
         roundTimerEndsAt: state.roundTimerEndsAt,
       }));
@@ -1079,7 +1121,8 @@
     state.lastCourt = snap.lastCourt;
     state.courtCount = snap.courtCount;
     if (snap.mode) state.mode = G.normalizeMode(snap.mode);
-    if (snap.finishTimerEnabled != null) state.finishTimerEnabled = snap.finishTimerEnabled !== false;
+    if (snap.finishTimerEnabled != null) state.finishTimerEnabled = snap.finishTimerEnabled === true;
+    if (snap.finishTimerAutoStart != null) state.finishTimerAutoStart = snap.finishTimerAutoStart !== false;
     if (snap.finishTimerMinutes) state.finishTimerMinutes = snap.finishTimerMinutes;
     state.roundTimerEndsAt = snap.roundTimerEndsAt == null ? null : snap.roundTimerEndsAt;
     state.error = "";
@@ -1355,6 +1398,12 @@
       persist();
       render();
     }
+    else if (action === "start-finish-timer") startFinishTimer();
+    else if (action === "clear-finish-timer") {
+      clearRoundTimer();
+      persist();
+      render();
+    }
     else if (action === "nudge") nudge(button.dataset.id, Number(button.dataset.dir));
     else if (action === "remove") removePlayer(button.dataset.id);
     else if (action === "open-sheet") {
@@ -1411,7 +1460,12 @@
 
   function onChange(event) {
     const el = event.target;
-    if (el.dataset && (el.dataset.field === "finish-timer" || el.dataset.field === "timer-minutes")) {
+    if (
+      el.dataset &&
+      (el.dataset.field === "finish-timer" ||
+        el.dataset.field === "finish-timer-auto" ||
+        el.dataset.field === "timer-minutes")
+    ) {
       onInput(event);
       return;
     }
@@ -1432,6 +1486,12 @@
     if (el.dataset.field === "finish-timer") {
       state.finishTimerEnabled = !!el.checked;
       if (!state.finishTimerEnabled) clearRoundTimer();
+      persist();
+      render();
+      return;
+    }
+    if (el.dataset.field === "finish-timer-auto") {
+      state.finishTimerAutoStart = !!el.checked;
       persist();
       render();
       return;

@@ -445,15 +445,47 @@ textarea {
   color: var(--ink);
 }
 
-.timer-hint {
-  margin: 10px 4px;
+.timer-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.timer-arm {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1.5px solid var(--line);
+  background: #fff;
+}
+
+.timer-arm strong {
+  display: block;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.timer-arm span {
+  display: block;
+  margin-top: 2px;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 13px;
+}
+
+.timer-arm .ghost {
+  flex: none;
+  min-height: 40px;
 }
 
 .timer-banner {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto 1fr auto;
   gap: 2px 14px;
   align-items: baseline;
   margin: 12px 0;
@@ -471,7 +503,6 @@ textarea {
 }
 
 .timer-banner span {
-  grid-column: 2;
   justify-self: end;
   font-family: var(--serif);
   font-size: 34px;
@@ -481,8 +512,15 @@ textarea {
   line-height: 1;
 }
 
+.timer-banner .text-btn {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  align-self: center;
+  color: inherit;
+}
+
 .timer-banner em {
-  grid-column: 1 / -1;
+  grid-column: 1 / 3;
   font-style: normal;
   font-size: 14px;
   font-weight: 600;
